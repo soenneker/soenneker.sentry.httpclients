@@ -16,9 +16,9 @@ public sealed class SentryOpenApiHttpClient : ISentryOpenApiHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _cacheKey = $"{nameof(SentryOpenApiHttpClient)}:{Guid.NewGuid():N}";
+    private readonly string _cacheKey = CreateCacheKey();
 
-    private const string _prodBaseUrl = "https://sentry.io/";
+    private static readonly Uri _prodBaseAddress = new("https://sentry.io/");
 
     public SentryOpenApiHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
     {
@@ -28,22 +28,30 @@ public sealed class SentryOpenApiHttpClient : ISentryOpenApiHttpClient
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_cacheKey, (config: _config, baseUrl: _config["Sentry:ClientBaseUrl"] ?? _prodBaseUrl), static state =>
+        return _httpClientCache.Get(_cacheKey, _config, static config =>
         {
-            var apiKey = state.config.GetStringStrict("Sentry:ApiKey");
-            string authHeaderName = state.config["Sentry:AuthHeaderName"] ?? "Authorization";
-            string authHeaderValueTemplate = state.config["Sentry:AuthHeaderValueTemplate"] ?? "Bearer {token}";
-            string authHeaderValue = authHeaderValueTemplate.Replace("{token}", apiKey, StringComparison.Ordinal);
+            string? baseUrl = config["Sentry:ClientBaseUrl"];
+            var apiKey = config.GetStringStrict("Sentry:ApiKey");
+            string authHeaderName = config["Sentry:AuthHeaderName"] ?? "Authorization";
+            string? template = config["Sentry:AuthHeaderValueTemplate"];
+            string authHeaderValue = template is null ? "Bearer " + apiKey : template.Replace("{token}", apiKey, StringComparison.Ordinal);
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri(state.baseUrl),
+                BaseAddress = baseUrl is null ? _prodBaseAddress : new Uri(baseUrl),
                 DefaultRequestHeaders = new Dictionary<string, string>
                 {
                     {authHeaderName, authHeaderValue},
                 }
             };
         }, cancellationToken);
+    }
+
+    private static string CreateCacheKey()
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        Guid.NewGuid().TryWriteBytes(bytes);
+        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
     }
 
     public void Dispose()
